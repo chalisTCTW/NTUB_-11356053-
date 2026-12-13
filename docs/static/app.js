@@ -30,7 +30,7 @@ const api = MODE === "flask" ? {
   },
   async meta() { const d = await this.load(); return { terms: d.terms, depts: d.depts, days: d.days, user: this.store("ntub_user"), max_credit: 25 }; },
   async courses(q) { const d = await this.load(); return d.courses.filter(c => match(c, q)); },
-  async login(b) { if (!b.sid || !b.pw) throw new Error("請輸入學號與密碼"); const u = { sid: b.sid, name: b.name || `同學 ${b.sid.slice(-3)}` }; this.store("ntub_user", u); return u; },
+  async login(b) { const d = await this.load(); const u = profile(b.sid.trim(), b.pw.trim(), +d.terms[0].slice(0, 3)); this.store("ntub_user", u); return u; },
   async logout() { localStorage.removeItem("ntub_user"); localStorage.removeItem("ntub_picks"); },
   all() { return this.store("ntub_picks") || {}; },
   async picks(t) { await this.load(); return (this.all()[t] || []).map(i => this.map[i]).filter(Boolean); },
@@ -42,6 +42,20 @@ const api = MODE === "flask" ? {
   },
   async drop(t, id) { const all = this.all(); all[t] = (all[t] || []).filter(i => i !== id); this.store("ntub_picks", all); return this.picks(t); },
 };
+
+const CODES = { "550": ["五專日間部", "五專企業管理科", "五專企管", 5], "560": ["四技日間部", "四技資訊管理系", "四技資管", 4], "570": ["五專日間部", "五專應用外語科", "五專外語", 5] };
+const NUM = "一二三四五六七";
+function profile(sid, pw, now) {
+  if (pw !== sid) throw new Error("學號或密碼錯誤");
+  const m = sid.match(/^(\d{3})(\d{3})(\d{2})$/);
+  if (!m) throw new Error("學號格式應為 8 碼數字");
+  const d = CODES[m[2]];
+  if (!d) throw new Error(`系所代碼 ${m[2]} 尚未開放`);
+  const grade = now - +m[1] + 1;
+  if (grade < 1) throw new Error("入學年度不正確");
+  const inSchool = grade <= d[3];
+  return { sid, entry: +m[1], code: m[2], edu: d[0], dept: d[1], grade, label: d[2] + (inSchool ? NUM[grade - 1] + "年" : "已畢業"), cls: inSchool ? d[2] + NUM[grade - 1] + "年" : "" };
+}
 
 function match(c, a) {
   if (a.term && c.term !== a.term) return false;
@@ -86,7 +100,7 @@ function toast(msg, bad) {
 function renderWho() {
   const u = state.user;
   $("#who").innerHTML = u
-    ? `<i class="dot"></i><span>${esc(u.name)}（${esc(u.sid)}）</span><button class="btn ghost sm" id="logout">登出</button>`
+    ? `<i class="dot"></i><span>${esc(u.label)}（${esc(u.sid)}）</span><button class="btn ghost sm" id="logout">登出</button>`
     : `<button class="btn sm" id="open-login">登入</button>`;
   $("#open-login")?.addEventListener("click", () => $("#login").showModal());
   $("#logout")?.addEventListener("click", async () => { await api.logout(); state.user = null; state.picks = []; renderWho(); renderRows(); renderTable(); toast("已登出"); });
@@ -110,6 +124,15 @@ function refreshFilters() {
 function renderGroups() {
   $("#groups").innerHTML = GROUPS.map(([v, t, c]) => `<button type="button" data-g="${v}" aria-selected="${state.group === v}"><i style="background:${c}"></i>${t}</button>`).join("");
   $("#groups").querySelectorAll("button").forEach(b => b.onclick = () => { state.group = b.dataset.g; renderGroups(); refreshFilters(); search(); });
+}
+
+function applyMine() {
+  const u = state.user;
+  if (!u) return;
+  state.group = ""; renderGroups(); refreshFilters();
+  $("#f-edu").value = u.edu; refreshFilters();
+  $("#f-dept").value = u.dept;
+  $("#sform").q.value = u.cls;
 }
 
 async function search() {
@@ -219,8 +242,8 @@ $("#lform").addEventListener("submit", async e => {
   try {
     state.user = await api.login(Object.fromEntries(new FormData(e.target)));
     e.target.reset(); $("#login").close(); renderWho();
-    state.picks = await api.picks(state.term); renderRows(); renderTable();
-    toast(`歡迎，${state.user.name}`);
+    applyMine(); await search();
+    toast(`歡迎，${state.user.label}同學`);
   } catch (err) { toast(err.message, true); }
 });
 
@@ -230,5 +253,6 @@ $("#lform").addEventListener("submit", async e => {
   fillSelect($("#f-term"), state.meta.terms.map(t => [t, termLabel(t)]));
   fillSelect($("#f-day"), [...state.meta.days].slice(0, 7).map((d, i) => [String(i + 1), "星期" + d]), "全部");
   renderWho(); renderGroups(); refreshFilters(); renderDepts();
+  applyMine();
   await search();
 })();
